@@ -1,0 +1,13 @@
+torch
+torchvision
+numpy
+pillow
+matplotlib
+pandas
+scipy
+tokenizers
+huggingface_hub
+datasets
+nltk
+onnx
+onnxruntime
