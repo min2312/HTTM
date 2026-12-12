@@ -18,6 +18,7 @@ Mã nguồn được tổ chức thống nhất (**1 source, 2 kịch bản th�
 | `prompts.py` | Bộ 80 mẫu câu OpenAI, 3 mức prompt §3.1.4, prompt chuyên biệt từng tập, bảng tham chiếu paper |
 | `splits.py` | Chia tập train/val, tập rộng/hẹp theo chủ đề (`people`/`animals`), lấy mẫu few-shot |
 | `eval_data.py` | Nạp bộ đánh giá Zero-Shot (CIFAR-10/100, STL-10, Food-101, Pets, Flowers102, ...), MSCOCO 5k / Flickr30k Retrieval, COCO 10 lớp & Distribution Shift |
+| `models.py` | Kiến trúc chuẩn CLIP: Modified ResNet-50, ViT, Text Transformer, CLIP, Bag-of-Words, Transformer LM |
 | `main.py` | Điểm vào, chạy từng stage cho cả 2 kịch bản |
 
 Các module còn lại (mô hình, huấn luyện, đánh giá, báo cáo, xuất ONNX, demo) sẽ được bổ sung qua các commit tiếp theo.
@@ -44,6 +45,6 @@ Có thể đặt thư mục lưu dữ liệu/checkpoint khác bằng biến môi
 
 - [x] Stage `data`: tải dữ liệu, tokenizer
 - [x] Bộ đánh giá, chia tập rộng/hẹp/val/few-shot, bộ prompt 80 mẫu OpenAI & prompt theo miền
-- [ ] Mô hình CLIP (Modified ResNet-50, ViT), Bag-of-Words, Transformer LM
+- [x] Mô hình CLIP (Modified ResNet-50, ViT), Bag-of-Words, Transformer LM
 - [ ] Huấn luyện có checkpoint
 - [ ] Đánh giá, báo cáo, xuất ONNX, demo
