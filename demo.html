@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CLIP Demo — 2 Chế Độ (Ảnh → Label & Text → Xếp Hạng Ảnh)</title>
+  <script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/ort.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --accent: #10b981;
+      --border: #334155;
+      --radius: 12px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    header {
+      padding: 16px 24px;
+      background: #131c31;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+    header h1 { margin: 0; font-size: 1.15rem; }
+    .status {
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      background: #1e293b;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .status.ok {
+      background: #064e3b;
+      border-color: var(--accent);
+      color: #6ee7b7;
+    }
+    .wrap { max-width: 1200px; margin: 0 auto; padding: 20px; }
+    .bar {
+      background: var(--card);
+      border: 1px dashed var(--primary);
+      border-radius: var(--radius);
+      padding: 14px 18px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .btn {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 15px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-green { background: var(--accent); color: #052e16; }
+    .btn-outline {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .modes { display: flex; gap: 10px; margin-bottom: 18px; flex-wrap: wrap; }
+    .mode-btn {
+      padding: 10px 18px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .mode-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px;
+    }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 860px) { .grid-2 { grid-template-columns: 1fr; } }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .thumb {
+      position: relative;
+      border-radius: 6px;
+      overflow: hidden;
+      border: 2px solid transparent;
+      cursor: pointer;
+      aspect-ratio: 1 / 1;
+      background: #0b1120;
+    }
+    .thumb.selected { border-color: var(--accent); }
+    .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .thumb span {
+      position: absolute;
+      left: 0; right: 0; bottom: 0;
+      background: rgba(15, 23, 42, 0.85);
+      font-size: 0.68rem;
+      padding: 2px 4px;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    input[type="text"], textarea, select {
+      width: 100%;
+      background: #0b1120;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.9rem;
+      margin-bottom: 12px;
+    }
+    label { display: block; font-size: 0.82rem; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+    .bar-item { margin-bottom: 10px; }
+    .bar-top { display: flex; justify-content: space-between; font-size: 0.86rem; margin-bottom: 3px; }
+    .bar-bg { height: 9px; background: #0b1120; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--primary); }
+    .bar-fill.top { background: var(--accent); }
+    .rank-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .rank-card {
+      background: #0b1120;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .rank-card.top1 { border: 2px solid var(--accent); }
+    .rank-card img { width: 100%; aspect-ratio: 1 / 1; object-fit: cover; display: block; }
+    .rank-info { padding: 8px; font-size: 0.78rem; }
+    .rank-pos { color: var(--accent); font-weight: 700; }
+    .preview-row {
+      display: flex; gap: 12px; align-items: center;
+      background: #0b1120; padding: 10px; border-radius: 8px; border: 1px solid var(--border);
+    }
+    .preview-row img { width: 96px; height: 96px; object-fit: cover; border-radius: 6px; }
+    .log {
+      margin-top: 16px;
+      background: #090d16;
+      color: #a7f3d0;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+      font-family: Consolas, monospace;
+      font-size: 0.78rem;
+      max-height: 120px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>CLIP Demo — 2 Chế Độ (Ảnh → Label &amp; Text → Xếp Hạng Ảnh)</h1>
+    <div id="statusBadge" class="status">Chưa nạp file .zip</div>
+  </header>
+
+  <div class="wrap">
+    <div class="bar">
+      <div>
+        <b>Nạp Model (.zip) &amp; Đổi riêng Bộ Test (.zip)</b>
+        <div id="loadedInfo" style="font-size:0.82rem; color:var(--muted);">Chưa nạp model. Nạp file Model .zip trước, sau đó có thể bấm "Đổi bộ Test (.zip)" để nạp ảnh test từ bất kỳ file .zip nào mà vẫn giữ nguyên model.</div>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <input type="file" id="zipInput" accept=".zip" style="display:none" />
+        <button class="btn" onclick="document.getElementById('zipInput').click()">📂 Nạp Model (.zip)</button>
+        <input type="file" id="testZipInput" accept=".zip" style="display:none" />
+        <button id="testZipBtn" class="btn btn-outline" onclick="document.getElementById('testZipInput').click()" disabled>🖼️ Đổi bộ Test (.zip)</button>
+      </div>
+    </div>
+
+    <div class="modes">
+      <button id="btnOpt1" class="mode-btn active" onclick="setMode(1)">Option 1: Ảnh → Label (Zero-Shot)</button>
+      <button id="btnOpt2" class="mode-btn" onclick="setMode(2)">Option 2: Text → Xếp hạng ảnh</button>
+    </div>
+
+    <!-- OPTION 1: ẢNH -> LABEL -->
+    <div id="panel1" class="panel active">
+      <div class="grid-2">
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
+            <b>Chọn ảnh mẫu trong bộ Test</b>
+            <span id="gtLabelText" style="font-size:0.82rem; color:var(--accent);"></span>
+          </div>
+          <div id="galleryGrid" class="gallery"></div>
+
+          <label>Hoặc chọn ảnh từ máy:</label>
+          <input type="file" id="fileImgInput" accept="image/*" disabled />
+
+          <div class="preview-row">
+            <img id="prevImg" src="" alt="preview" />
+            <div style="font-size:0.82rem; color:var(--muted);">
+              <div id="prevName" style="color:#fff; font-weight:600;">Chưa chọn ảnh</div>
+              <div>Suy luận qua <code>image_encoder.onnx</code></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <b>Dự đoán Zero-Shot (Ảnh → Label)</b>
+          <div style="margin-top:10px;">
+            <label>Danh sách nhãn ứng viên (phân cách bằng dấu phẩy):</label>
+            <textarea id="labelsInput">car, dog, cat, bird</textarea>
+
+            <label>Cách tạo câu văn bản:</label>
+            <select id="promptStyle">
+              <option value="photo" selected>a photo of a {}. (nhanh)</option>
+              <option value="raw">{} (chỉ tên nhãn - nhanh)</option>
+              <option value="ensemble">Ensemble 80 templates (chậm hơn)</option>
+            </select>
+
+            <button id="runClsBtn" class="btn btn-green" onclick="predictImageToLabel()" disabled>▶ Dự đoán Label</button>
+          </div>
+          <div id="clsOutput" style="margin-top:14px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- OPTION 2: TEXT -> XẾP HẠNG ẢNH -->
+    <div id="panel2" class="panel">
+      <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+          <div>
+            <b>Xếp hạng ảnh theo câu Text</b>
+            <span id="rankCountText" style="font-size:0.8rem; color:var(--muted); margin-left:8px;"></span>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <input type="file" id="addRankImgsInput" accept="image/*" multiple style="display:none" />
+            <button id="addRankImgsBtn" class="btn btn-outline" onclick="document.getElementById('addRankImgsInput').click()" disabled>➕ Thêm ảnh từ máy</button>
+            <button id="clearCustomImgsBtn" class="btn btn-outline" onclick="clearCustomRankImages()" style="display:none; border-color:#ef4444; color:#fca5a5;">🗑 Xóa ảnh đã thêm</button>
+          </div>
+        </div>
+        <div style="display:flex; gap:10px; margin-top:10px; flex-wrap:wrap;">
+          <input type="text" id="textQuery" value="a photo of a car." placeholder="Nhập mô tả tiếng Anh..." style="flex:1; margin-bottom:0;" onkeydown="if(event.key==='Enter') rankImagesByText()" />
+          <button id="runRankBtn" class="btn btn-green" onclick="rankImagesByText()" disabled>🔍 Xếp hạng ảnh</button>
+        </div>
+        <div id="quickTags" style="display:flex; gap:6px; flex-wrap:wrap; margin-top:10px;"></div>
+        <div id="rankOutput" class="rank-grid"></div>
+      </div>
+    </div>
+
+    <div id="logBox" class="log">Sẵn sàng. Hãy chọn file .zip để nạp model từ best.pt...</div>
+  </div>
+
+  <script>
+    let imgSess = null, txtSess = null, meta = null;
+    let bpeRanks = new Map(), byteEnc = new Map();
+    let items = [];
+    let curImgEl = null, curGt = null, curImgIdx = -1;
+    let textEmbCache = new Map();
+    let isBusy = false;
+
+    const yieldUI = () => new Promise(r => setTimeout(r, 20));
+
+    function setStatus(text, ok = false) {
+      const badge = document.getElementById("statusBadge");
+      badge.textContent = text;
+      badge.classList.toggle("ok", ok);
+    }
+
+    function log(m) {
+      const el = document.getElementById("logBox");
+      el.textContent += "\n" + m;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function setMode(opt) {
+      document.getElementById("btnOpt1").classList.toggle("active", opt === 1);
+      document.getElementById("btnOpt2").classList.toggle("active", opt === 2);
+      document.getElementById("panel1").classList.toggle("active", opt === 1);
+      document.getElementById("panel2").classList.toggle("active", opt === 2);
+      if (opt === 2 && txtSess && items.length > 0 && !document.getElementById("rankOutput").innerHTML.trim()) {
+        rankImagesByText();
+      }
+    }
+
+    function initByteEnc() {
+      const bs = [];
+      for (let i = 33; i <= 126; i++) bs.push(i);
+      for (let i = 161; i <= 172; i++) bs.push(i);
+      for (let i = 174; i <= 255; i++) bs.push(i);
+      const cs = bs.slice();
+      let n = 0;
+      for (let b = 0; b < 256; b++) {
+        if (!bs.includes(b)) { bs.push(b); cs.push(256 + n); n++; }
+      }
+      byteEnc.clear();
+      for (let i = 0; i < bs.length; i++) byteEnc.set(bs[i], String.fromCharCode(cs[i]));
+    }
+
+    function getPairs(w) {
+      const s = new Set();
+      for (let i = 0; i < w.length - 1; i++) s.add(w[i] + "\0" + w[i + 1]);
+      return s;
+    }
+
+    function bpeWord(tok) {
+      if (tok.length <= 1) return [tok];
+      let word = Array.from(tok);
+      let pairs = getPairs(word);
+      while (pairs.size > 0) {
+        let best = null, bestRank = Infinity;
+        for (const p of pairs) {
+          const r = bpeRanks.get(p);
+          if (r !== undefined && r < bestRank) { bestRank = r; best = p; }
+        }
+        if (best === null) break;
+        const [a, b] = best.split("\0");
+        const next = [];
+        let i = 0;
+        while (i < word.length) {
+          const j = word.indexOf(a, i);
+          if (j === -1) { next.push(...word.slice(i)); break; }
+          next.push(...word.slice(i, j));
+          i = j;
+          if (word[i] === a && i < word.length - 1 && word[i + 1] === b) { next.push(a + b); i += 2; }
+          else { next.push(word[i]); i += 1; }
+        }
+        word = next;
+        if (word.length === 1) break;
+        pairs = getPairs(word);
+      }
+      return word;
+    }
+
+    function tokenize(text) {
+      const { vocab, pad_id, sos_id, eos_id } = meta.bpe;
+      const ctx = meta.ctx_len || 48;
+      const re = /'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+/gu;
+      const parts = text.toLowerCase().match(re) || [];
+      const enc = new TextEncoder();
+      const ids = [sos_id];
+      for (const part of parts) {
+        const bytes = enc.encode(part);
+        let bstr = "";
+        for (const b of bytes) bstr += byteEnc.get(b);
+        for (const sub of bpeWord(bstr)) {
+          if (ids.length >= ctx - 1) break;
+          ids.push(vocab[sub] !== undefined ? vocab[sub] : (vocab["<unk>"] ?? pad_id));
+        }
+        if (ids.length >= ctx - 1) break;
+      }
+      ids.push(eos_id);
+      const arr = new BigInt64Array(ctx).fill(BigInt(pad_id));
+      for (let i = 0; i < Math.min(ids.length, ctx); i++) arr[i] = BigInt(ids[i]);
+      return arr;
+    }
+
+    function normVec(v) {
+      let s = 0;
+      for (let i = 0; i < v.length; i++) s += v[i] * v[i];
+      const d = Math.sqrt(s) || 1e-8;
+      const out = new Float32Array(v.length);
+      for (let i = 0; i < v.length; i++) out[i] = v[i] / d;
+      return out;
+    }
+
+    function dot(a, b) {
+      let s = 0;
+      for (let i = 0; i < a.length; i++) s += a[i] * b[i];
+      return s;
+    }
+
+    function softmax(arr) {
+      const m = Math.max(...arr);
+      const ex = arr.map(x => Math.exp(x - m));
+      const sum = ex.reduce((a, b) => a + b, 0);
+      return ex.map(x => x / sum);
+    }
+
+    function loadImg(src) {
+      return new Promise((res, rej) => {
+        const im = new Image();
+        im.onload = () => res(im);
+        im.onerror = rej;
+        im.src = src;
+      });
+    }
+
+    async function encodeImg(imgEl) {
+      const sz = meta.img_size || 224;
+      const cv = document.createElement("canvas");
+      cv.width = sz; cv.height = sz;
+      const ctx = cv.getContext("2d");
+      ctx.drawImage(imgEl, 0, 0, sz, sz);
+      const rgba = ctx.getImageData(0, 0, sz, sz).data;
+      const out = new Float32Array(3 * sz * sz);
+      const [mR, mG, mB] = meta.mean, [sR, sG, sB] = meta.std, area = sz * sz;
+      for (let i = 0; i < area; i++) {
+        out[i] = (rgba[i * 4] / 255.0 - mR) / sR;
+        out[area + i] = (rgba[i * 4 + 1] / 255.0 - mG) / sG;
+        out[2 * area + i] = (rgba[i * 4 + 2] / 255.0 - mB) / sB;
+      }
+      const r = await imgSess.run({ pixel_values: new ort.Tensor("float32", out, [1, 3, sz, sz]) });
+      return normVec(r.image_embed.data);
+    }
+
+    async function encodeTexts(list) {
+      const n = list.length, ctx = meta.ctx_len || 48, dim = meta.embed_dim || 256;
+      const flat = new BigInt64Array(n * ctx);
+      for (let i = 0; i < n; i++) flat.set(tokenize(list[i]), i * ctx);
+      const r = await txtSess.run({ input_ids: new ort.Tensor("int64", flat, [n, ctx]) });
+      const res = [];
+      for (let i = 0; i < n; i++) res.push(normVec(r.text_embed.data.slice(i * dim, (i + 1) * dim)));
+      return res;
+    }
+
+    let currentModelLabel = "";
+    let currentTestLabel = "";
+
+    function updateLoadedInfo() {
+      const el = document.getElementById("loadedInfo");
+      if (!el) return;
+      if (!currentModelLabel) return;
+      el.innerHTML = `Model đang dùng: <b style="color:#6ee7b7;">${currentModelLabel}</b> &nbsp;|&nbsp; Bộ test: <b style="color:#93c5fd;">${currentTestLabel}</b> (${items.length} ảnh)`;
+    }
+
+    function guessMime(path) {
+      const lower = path.toLowerCase();
+      if (lower.endsWith(".png")) return "image/png";
+      if (lower.endsWith(".webp")) return "image/webp";
+      return "image/jpeg";
+    }
+
+    async function loadTestSetFromZip(zip, sourceFileName) {
+      // CHỈ nạp ảnh test & nhãn lớp, TUYỆT ĐỐI KHÔNG chạm vào imgSess / txtSess / meta của model
+      items.filter(it => it.isCustom).forEach(it => URL.revokeObjectURL(it.dataUrl));
+      items = [];
+      curImgEl = null;
+      curGt = null;
+      curImgIdx = -1;
+
+      const grid = document.getElementById("galleryGrid");
+      grid.innerHTML = "";
+      document.getElementById("rankOutput").innerHTML = "";
+      document.getElementById("clsOutput").innerHTML = "";
+
+      let testMeta = null;
+      const metaEntry = zip.file("meta.json");
+      if (metaEntry) {
+        try {
+          testMeta = JSON.parse(await metaEntry.async("string"));
+        } catch (_) {
+          testMeta = null;
+        }
+      }
+
+      const rawSamples = testMeta && (
+        (Array.isArray(testMeta.samples) && testMeta.samples.length > 0 && testMeta.samples) ||
+        (Array.isArray(testMeta.demo_samples) && testMeta.demo_samples.length > 0 && testMeta.demo_samples) ||
+        (Array.isArray(testMeta.items) && testMeta.items.length > 0 && testMeta.items)
+      );
+
+      if (rawSamples) {
+        for (let i = 0; i < rawSamples.length; i++) {
+          const s = rawSamples[i];
+          const fpath = s.file || s.path || s.image;
+          const entry = fpath ? zip.file(fpath) : null;
+          if (!entry) continue;
+          const b64 = await entry.async("base64");
+          const dataUrl = `data:${guessMime(fpath)};base64,${b64}`;
+          const imgEl = await loadImg(dataUrl);
+          const gt = s.gt_class || s.label || s.class || s.class_name || s.ground_truth || "unknown";
+          const idx = items.length;
+          items.push({ id: s.id || fpath, gt_class: gt, dataUrl, imgEl, emb: null });
+
+          const div = document.createElement("div");
+          div.className = "thumb" + (idx === 0 ? " selected" : "");
+          div.innerHTML = `<img src="${dataUrl}" /><span>${gt}</span>`;
+          div.onclick = () => pickSample(idx, div);
+          grid.appendChild(div);
+        }
+      } else {
+        // Hỗ trợ cả file .zip ảnh thuần (không có meta.json): quét mọi file ảnh trong zip
+        const skipPrefixes = new Set(["stl10", "cifar10", "cifar100", "coco", "val2017", "img", "image", "sample", "test"]);
+        const imgEntries = Object.values(zip.files)
+          .filter(f => !f.dir && /\.(jpe?g|png|webp)$/i.test(f.name) && !f.name.startsWith("__MACOSX/"))
+          .sort((a, b) => a.name.localeCompare(b.name));
+        for (const entry of imgEntries) {
+          const b64 = await entry.async("base64");
+          const dataUrl = `data:${guessMime(entry.name)};base64,${b64}`;
+          const imgEl = await loadImg(dataUrl);
+          const parts = entry.name.split("/").filter(Boolean);
+          const fname = parts[parts.length - 1];
+          const baseName = fname.replace(/\.[^.]+$/, "");
+          const tokensName = baseName.split(/[_\-\s]+/).filter(Boolean);
+          const fromName = (tokensName.length >= 2 && skipPrefixes.has(tokensName[0].toLowerCase()))
+            ? tokensName[1]
+            : (tokensName[0] || baseName);
+          const inferredCls = parts.length >= 2 && parts[parts.length - 2].toLowerCase() !== "samples"
+            ? parts[parts.length - 2]
+            : fromName;
+          const idx = items.length;
+          items.push({ id: baseName, gt_class: inferredCls, dataUrl, imgEl, emb: null });
+
+          const div = document.createElement("div");
+          div.className = "thumb" + (idx === 0 ? " selected" : "");
+          div.innerHTML = `<img src="${dataUrl}" /><span>${inferredCls}</span>`;
+          div.onclick = () => pickSample(idx, div);
+          grid.appendChild(div);
+        }
+      }
+
+      if (items.length === 0) {
+        throw new Error("Không tìm thấy ảnh hợp lệ nào trong file bộ test .zip!");
+      }
+
+      const clsList = (testMeta && Array.isArray(testMeta.classes) && testMeta.classes.length > 0)
+        ? testMeta.classes
+        : [...new Set(items.map(x => x.gt_class))];
+      document.getElementById("labelsInput").value = clsList.join(", ");
+      const qBar = document.getElementById("quickTags");
+      qBar.innerHTML = `<span style="font-size:0.78rem; color:var(--muted); align-self:center;">Chọn nhanh:</span>`;
+      clsList.forEach(c => {
+        const b = document.createElement("button");
+        b.className = "btn btn-outline";
+        b.style.cssText = "padding:4px 10px; font-size:0.78rem;";
+        b.textContent = c;
+        b.onclick = () => {
+          document.getElementById("textQuery").value = `a photo of a ${c}.`;
+          rankImagesByText();
+        };
+        qBar.appendChild(b);
+      });
+      if (clsList.length > 0) {
+        document.getElementById("textQuery").value = `a photo of a ${clsList[0]}.`;
+      }
+
+      currentTestLabel = sourceFileName;
+      updateLoadedInfo();
+      updateRankCounter();
+    }
+
+    document.getElementById("zipInput").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file || isBusy) return;
+      isBusy = true;
+      try {
+        textEmbCache.clear();
+        setStatus("Đang giải nén Model ZIP...");
+        log("Đang nạp Model từ " + file.name + "...");
+        await yieldUI();
+
+        const zip = await JSZip.loadAsync(file);
+        meta = JSON.parse(await zip.file("meta.json").async("string"));
+        initByteEnc();
+        bpeRanks.clear();
+        meta.bpe.merges.forEach((m, i) => {
+          const p = m.split(" ");
+          if (p.length === 2) bpeRanks.set(p[0] + "\0" + p[1], i);
+        });
+
+        if (ort.env && ort.env.wasm) {
+          ort.env.wasm.numThreads = 1;
+          ort.env.wasm.simd = true;
+          ort.env.wasm.wasmPaths = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/";
+        }
+
+        setStatus("Đang nạp image_encoder.onnx...");
+        log("Đang khởi tạo image_encoder.onnx...");
+        await yieldUI();
+        const imgBuf = await zip.file("image_encoder.onnx").async("arraybuffer");
+        imgSess = await ort.InferenceSession.create(imgBuf, { executionProviders: ["wasm"] });
+
+        setStatus("Đang nạp text_encoder.onnx...");
+        log("Đang khởi tạo text_encoder.onnx...");
+        await yieldUI();
+        const txtBuf = await zip.file("text_encoder.onnx").async("arraybuffer");
+        txtSess = await ort.InferenceSession.create(txtBuf, { executionProviders: ["wasm"] });
+
+        currentModelLabel = (meta.model_name ? meta.model_name + " — " : "") + file.name;
+
+        setStatus("Đang tải ảnh mẫu...");
+        await yieldUI();
+        await loadTestSetFromZip(zip, file.name);
+
+        document.getElementById("fileImgInput").disabled = false;
+        document.getElementById("runClsBtn").disabled = false;
+        document.getElementById("runRankBtn").disabled = false;
+        document.getElementById("addRankImgsBtn").disabled = false;
+        document.getElementById("testZipBtn").disabled = false;
+        setStatus("✓ Sẵn sàng (" + items.length + " ảnh)", true);
+        log("Đã nạp xong Model [" + currentModelLabel + "] & " + items.length + " ảnh mẫu.");
+      } catch (err) {
+        setStatus("Lỗi nạp Model ZIP", false);
+        log("LỖI: " + err.message);
+        alert("Lỗi đọc Model ZIP: " + err.message);
+      } finally {
+        isBusy = false;
+      }
+      if (items.length > 0 && imgSess && txtSess) {
+        await pickSample(0, document.getElementById("galleryGrid").firstChild);
+      }
+    });
+
+    document.getElementById("testZipInput").addEventListener("change", async (e) => {
+      const file = e.target.files[0];
+      e.target.value = "";
+      if (!file || isBusy) return;
+      if (!imgSess || !txtSess) {
+        alert("Hãy nạp Model (.zip) trước khi đổi bộ Test!");
+        return;
+      }
+      isBusy = true;
+      try {
+        setStatus("Đang nạp bộ Test mới...");
+        log("Đang nạp riêng bộ ảnh Test từ " + file.name + " (GIỮ NGUYÊN model hiện tại)...");
+        await yieldUI();
+        const zip = await JSZip.loadAsync(file);
+        await loadTestSetFromZip(zip, file.name);
+        setStatus("✓ Sẵn sàng (" + items.length + " ảnh)", true);
+        log("Đã đổi bộ Test sang " + file.name + " (" + items.length + " ảnh) — Model giữ nguyên: " + currentModelLabel);
+      } catch (err) {
+        setStatus("Lỗi đọc bộ Test ZIP", false);
+        log("LỖI nạp bộ Test: " + err.message);
+        alert("Lỗi đọc bộ Test ZIP: " + err.message);
+      } finally {
+        isBusy = false;
+      }
+      if (items.length > 0) {
+        await pickSample(0, document.getElementById("galleryGrid").firstChild);
+        if (document.getElementById("panel2").classList.contains("active")) {
+          await rankImagesByText();
+        }
+      }
+    });
+
+    async function pickSample(idx, el) {
+      if (isBusy) return;
+      document.querySelectorAll(".thumb").forEach(d => d.classList.remove("selected"));
+      if (el) el.classList.add("selected");
+      const it = items[idx];
+      curImgEl = it.imgEl;
+      curGt = it.gt_class;
+      curImgIdx = idx;
+      document.getElementById("prevImg").src = it.dataUrl;
+      document.getElementById("prevName").textContent = it.id;
+      document.getElementById("gtLabelText").textContent = "Nhãn mẫu: " + it.gt_class;
+      await predictImageToLabel();
+    }
+
+    document.getElementById("fileImgInput").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f || isBusy) return;
+      document.querySelectorAll(".thumb").forEach(d => d.classList.remove("selected"));
+      const url = URL.createObjectURL(f);
+      curImgEl = await loadImg(url);
+      curGt = null;
+      curImgIdx = -1;
+      document.getElementById("prevImg").src = url;
+      document.getElementById("prevName").textContent = f.name;
+      document.getElementById("gtLabelText").textContent = "Ảnh tải lên";
+      await predictImageToLabel();
+    });
+
+    async function predictImageToLabel() {
+      if (!imgSess || !txtSess || !curImgEl || isBusy) return;
+      isBusy = true;
+      const outEl = document.getElementById("clsOutput");
+      try {
+        const labels = document.getElementById("labelsInput").value.split(",").map(s => s.trim()).filter(Boolean);
+        if (labels.length === 0) return;
+        const style = document.getElementById("promptStyle").value;
+        const ensTmpls = Array.isArray(meta.templates)
+          ? meta.templates
+          : (meta.templates && typeof meta.templates === "object"
+              ? (meta.templates["Ensemble 80 templates (OpenAI)"] || Object.values(meta.templates).find(v => Array.isArray(v) && v.length > 1) || ["a photo of a {}."])
+              : ["a photo of a {}."]);
+        const tmpls = style === "raw" ? ["{}"] : (style === "photo" ? ["a photo of a {}."] : ensTmpls);
+        const dim = meta.embed_dim || 256;
+
+        outEl.innerHTML = `<div style="color:var(--muted); font-size:0.86rem;">⏳ Đang suy luận ảnh...</div>`;
+        await yieldUI();
+
+        let imgEmb;
+        if (curImgIdx >= 0 && items[curImgIdx] && items[curImgIdx].emb) {
+          imgEmb = items[curImgIdx].emb;
+        } else {
+          imgEmb = await encodeImg(curImgEl);
+          if (curImgIdx >= 0 && items[curImgIdx]) items[curImgIdx].emb = imgEmb;
+        }
+
+        const weights = new Array(labels.length);
+        if (tmpls.length === 1) {
+          const missingIdx = [];
+          const missingPrompts = [];
+          labels.forEach((lbl, i) => {
+            const key = style + "::" + lbl;
+            if (textEmbCache.has(key)) {
+              weights[i] = textEmbCache.get(key);
+            } else {
+              missingIdx.push(i);
+              missingPrompts.push(tmpls[0].replace("{}", lbl));
+            }
+          });
+          if (missingPrompts.length > 0) {
+            outEl.innerHTML = `<div style="color:var(--muted); font-size:0.86rem;">⏳ Đang mã hóa ${missingPrompts.length} nhãn...</div>`;
+            await yieldUI();
+            const embs = await encodeTexts(missingPrompts);
+            missingIdx.forEach((origIdx, j) => {
+              const key = style + "::" + labels[origIdx];
+              textEmbCache.set(key, embs[j]);
+              weights[origIdx] = embs[j];
+            });
+          }
+        } else {
+          for (let li = 0; li < labels.length; li++) {
+            const lbl = labels[li];
+            const key = style + "::" + lbl;
+            if (textEmbCache.has(key)) {
+              weights[li] = textEmbCache.get(key);
+              continue;
+            }
+            const prompts = tmpls.map(t => t.replace("{}", lbl));
+            const sum = new Float32Array(dim);
+            for (let s = 0; s < prompts.length; s += 8) {
+              outEl.innerHTML = `<div style="color:var(--muted); font-size:0.86rem;">⏳ Đang mã hóa nhãn "${lbl}" (${li + 1}/${labels.length}) · prompt ${Math.min(s + 8, prompts.length)}/${prompts.length}...</div>`;
+              await yieldUI();
+              const embs = await encodeTexts(prompts.slice(s, s + 8));
+              for (const e of embs) for (let k = 0; k < dim; k++) sum[k] += e[k];
+            }
+            const vec = normVec(sum);
+            textEmbCache.set(key, vec);
+            weights[li] = vec;
+          }
+        }
+
+        const scale = Math.min(meta.logit_scale_exp || 14.2857, 100);
+        const cosines = weights.map(w => dot(imgEmb, w));
+        const probs = softmax(cosines.map(c => c * scale));
+
+        const ranked = labels.map((lbl, i) => ({
+          label: lbl,
+          cosine: cosines[i],
+          prob: probs[i] * 100
+        })).sort((a, b) => b.cosine - a.cosine);
+
+        let html = `<div style="font-size:0.86rem; margin-bottom:10px;">
+          Top-1: <b style="color:var(--accent)">${ranked[0].label}</b> (cosine: ${ranked[0].cosine.toFixed(3)} · ${ranked[0].prob.toFixed(1)}%)
+          ${curGt ? `<span style="color:var(--muted)"> · Nhãn file: ${curGt}</span>` : ""}
+        </div>`;
+        ranked.forEach((r, i) => {
+          html += `<div class="bar-item">
+            <div class="bar-top"><span>${i + 1}. <b>${r.label}</b></span><span>cos ${r.cosine.toFixed(3)} (${r.prob.toFixed(1)}%)</span></div>
+            <div class="bar-bg"><div class="bar-fill ${i === 0 ? "top" : ""}" style="width:${Math.max(2, Math.min(100, r.prob)).toFixed(1)}%"></div></div>
+          </div>`;
+        });
+        outEl.innerHTML = html;
+      } catch (err) {
+        log("LỖI suy luận: " + err.message);
+        outEl.innerHTML = `<div style="color:#f87171;">Lỗi: ${err.message}</div>`;
+      } finally {
+        isBusy = false;
+      }
+    }
+
+    function updateRankCounter() {
+      const customCount = items.filter(it => it.isCustom).length;
+      const el = document.getElementById("rankCountText");
+      if (el) {
+        el.textContent = items.length > 0
+          ? `(${items.length} ảnh${customCount > 0 ? " · gồm " + customCount + " ảnh thêm từ máy" : ""})`
+          : "";
+      }
+      const clearBtn = document.getElementById("clearCustomImgsBtn");
+      if (clearBtn) clearBtn.style.display = customCount > 0 ? "inline-block" : "none";
+    }
+
+    document.getElementById("addRankImgsInput").addEventListener("change", async (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (files.length === 0 || !imgSess || !txtSess || isBusy) return;
+      const grid = document.getElementById("galleryGrid");
+      let added = 0;
+      for (const f of files) {
+        try {
+          const url = URL.createObjectURL(f);
+          const imgEl = await loadImg(url);
+          const idx = items.length;
+          items.push({ id: f.name, gt_class: "Ảnh tải lên", dataUrl: url, imgEl, emb: null, isCustom: true });
+          const div = document.createElement("div");
+          div.className = "thumb custom-thumb";
+          div.innerHTML = `<img src="${url}" /><span>+ ${f.name}</span>`;
+          div.onclick = () => pickSample(idx, div);
+          grid.appendChild(div);
+          added++;
+        } catch (err) {
+          log("Không đọc được ảnh " + f.name + ": " + err.message);
+        }
+      }
+      if (added > 0) {
+        updateRankCounter();
+        setStatus("✓ Sẵn sàng (" + items.length + " ảnh)", true);
+        log("Đã thêm " + added + " ảnh từ máy vào danh sách xếp hạng.");
+        await rankImagesByText();
+      }
+    });
+
+    async function clearCustomRankImages() {
+      if (isBusy) return;
+      items.filter(it => it.isCustom).forEach(it => URL.revokeObjectURL(it.dataUrl));
+      items = items.filter(it => !it.isCustom);
+      document.querySelectorAll(".custom-thumb").forEach(el => el.remove());
+      if (curImgIdx >= items.length) curImgIdx = -1;
+      updateRankCounter();
+      setStatus("✓ Sẵn sàng (" + items.length + " ảnh)", true);
+      log("Đã xóa các ảnh tải thêm từ máy.");
+      if (items.length > 0) await rankImagesByText();
+    }
+
+    async function rankImagesByText() {
+      if (!txtSess || items.length === 0 || isBusy) return;
+      const q = document.getElementById("textQuery").value.trim();
+      if (!q) return;
+      isBusy = true;
+      const outEl = document.getElementById("rankOutput");
+      try {
+        for (let i = 0; i < items.length; i++) {
+          if (!items[i].emb) {
+            outEl.innerHTML = `<div style="grid-column:1/-1; color:var(--muted); font-size:0.86rem;">⏳ Đang mã hóa ảnh mẫu ${i + 1}/${items.length} (chỉ chạy 1 lần đầu)...</div>`;
+            await yieldUI();
+            items[i].emb = await encodeImg(items[i].imgEl);
+          }
+        }
+        outEl.innerHTML = `<div style="grid-column:1/-1; color:var(--muted); font-size:0.86rem;">⏳ Đang mã hóa câu text...</div>`;
+        await yieldUI();
+        const [qEmb] = await encodeTexts([q]);
+        const scored = items.map(it => ({ ...it, score: dot(qEmb, it.emb) }))
+          .sort((a, b) => b.score - a.score);
+
+        outEl.innerHTML = scored.map((it, idx) => `
+          <div class="rank-card ${idx === 0 ? "top1" : ""}">
+            <img src="${it.dataUrl}" />
+            <div class="rank-info">
+              <div class="rank-pos">#${idx + 1} · cos ${it.score.toFixed(3)}</div>
+              <div>${it.isCustom ? '<span style="color:#60a5fa; font-weight:600;">Ảnh tải lên</span>' : `Nhãn: <b>${it.gt_class}</b>`}</div>
+              <div style="color:var(--muted); font-size:0.72rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;" title="${it.id}">${it.id}</div>
+            </div>
+          </div>
+        `).join("");
+      } catch (err) {
+        log("LỖI xếp hạng: " + err.message);
+        outEl.innerHTML = `<div style="grid-column:1/-1; color:#f87171;">Lỗi: ${err.message}</div>`;
+      } finally {
+        isBusy = false;
+      }
+    }
+  </script>
+</body>
+</html>
