@@ -15,29 +15,30 @@
 
 ---
 
-## Tổng quan thực nghiệm (Kịch bản 1 — Web-scale 200k)
+## Tổng quan thiết kế (1 source, 2 kịch bản thực nghiệm)
 
-Mã nguồn giữ nguyên thuật toán cốt lõi của bài báo CLIP (hàm mất mát tương phản đối xứng, nhiệt độ $\tau$ học được, kiến trúc Modified ResNet-50 / ViT và Causal Text Transformer) ở độ phân giải chuẩn `224×224` cho Google Colab T4:
+Mã nguồn giữ nguyên thuật toán cốt lõi của bài báo CLIP (hàm mất mát tương phản đối xứng, nhiệt độ $\tau$ học được, kiến trúc Modified ResNet-50 / ViT và Causal Text Transformer) ở độ phân giải chuẩn `224×224` cho Google Colab T4, hỗ trợ thống nhất 2 kịch bản:
 
-- **Dữ liệu huấn luyện (`--preset standard`):** 200.000 cặp ảnh–chú thích (`CC3M 80k + CC12M 80k + MS COCO 2017 train2017 40k`), 32 epochs.
-- **Đánh giá đối chiếu bài báo gốc:** Zero-Shot Classification (Bảng 11), Linear Probe (Bảng 10), Image–Text Retrieval trên MSCOCO 5k / Flickr30k (Bảng 13), dịch chuyển phân phối `CIFAR-10 → STL-10`, đối chứng Bag-of-Words (Hình 2), và đánh giá Imagenette đã lọc trùng lặp bằng dHash 64-bit.
+1. **Kịch bản 1 (`--preset standard` — Web-scale 200k):** Huấn luyện từ đầu trên 200.000 cặp ảnh–chú thích (`CC3M 80k + CC12M 80k + MS COCO 2017 train2017 40k`), 32 epochs; đối chiếu Zero-Shot Classification (Bảng 11), Linear Probe (Bảng 10), Image–Text Retrieval trên MSCOCO 5k / Flickr30k (Bảng 13), dịch chuyển phân phối `CIFAR-10 → STL-10`, đối chứng Bag-of-Words (Hình 2), và đánh giá Imagenette đã lọc trùng lặp bằng dHash 64-bit.
+2. **Kịch bản 2 (`--preset coco10` — COCO 10 lớp đối chứng):** Huấn luyện từ đầu trên ~28.386 ảnh đơn nhãn sạch 10 lớp COCO (`~141.930` cặp) để kiểm chứng đầy đủ các hiện tượng cốt lõi của CLIP: BoW vs. Contrastive (TN1), Modified ResNet-50 vs. ViT (TN2), Prompt Engineering 3 mức (TN3), Few-Shot Linear Probe (TN4), Natural Distribution Shift sang STL-10 & CIFAR-10 (TN5), và ma trận tương đồng / truy xuất (TN6).
 
 ## Cấu trúc mã nguồn
 
 | File | Vai trò |
 |---|---|
-| `config.py` | Cấu hình preset (`standard`, `large`), tỷ lệ mô hình (`compact`, `full_paper`), đường dẫn |
+| `config.py` | Cấu hình preset (`standard`, `coco10`, `large`), tỷ lệ mô hình (`compact`, `full_paper`), đường dẫn |
 | `utils.py` | Seed, đọc/ghi JSON, lưu checkpoint nguyên tử, gắn Google Drive |
 | `data_pool.py` | Tải shard CC3M/CC12M, tiền xử lý ảnh, nạp pool |
 | `text_tokenizer.py` | Byte-level BPE chữ thường, mã hoá chú thích |
-| `prompts.py` | Bộ 80 mẫu câu OpenAI, prompt chuyên biệt từng tập, bảng tham chiếu paper |
+| `prompts.py` | Bộ 80 mẫu câu OpenAI, 3 mức prompt §3.1.4, prompt chuyên biệt từng tập, bảng tham chiếu paper |
 | `splits.py` | Chia tập train/val, tập rộng/hẹp theo chủ đề (`people`/`animals`), lấy mẫu few-shot |
-| `eval_data.py` | Nạp bộ đánh giá Zero-Shot (CIFAR-10/100, STL-10, Food-101, Pets, Flowers102, ...) và MSCOCO 5k / Flickr30k Retrieval |
+| `eval_data.py` | Nạp bộ đánh giá Zero-Shot, MSCOCO 5k / Flickr30k Retrieval, COCO 10 lớp & Distribution Shift |
 | `models.py` | Kiến trúc chuẩn CLIP: Modified ResNet-50, ViT, Text Transformer, CLIP, Bag-of-Words, Transformer LM |
 | `train.py` | Vòng huấn luyện có checkpoint nguyên tử/resume, tiền xử lý GPU (`roi_align`), AdamW + Cosine schedule |
-| `evaluate.py` | Đánh giá Zero-Shot, Linear Probe, Few-Shot, Retrieval, Distribution Shift (`CIFAR-10 → STL-10`) và Imagenette (lọc trùng dHash) |
+| `evaluate.py` | Đánh giá Zero-Shot, Prompt Engineering, Linear Probe, Few-Shot, Retrieval, Distribution Shift và Imagenette (lọc trùng dHash) |
+| `coco10_pipeline.py` | Pipeline huấn luyện và đánh giá đầy đủ TN1–TN6 cho Kịch bản 2 (COCO 10 lớp đối chứng) |
 | `report.py` | In bảng đối chiếu paper CLIP (Bảng 10, 11, 13) và vẽ biểu đồ thực nghiệm |
-| `main.py` | Điểm vào, chạy từng stage (`data`, `splits`, `eval_data`, `train`, `evaluate`, `report`) |
+| `main.py` | Điểm vào, chạy từng stage (`data`, `splits`, `eval_data`, `train`, `evaluate`, `report`) cho cả 2 kịch bản |
 
 ## Cài đặt
 
@@ -48,7 +49,11 @@ pip install -r requirements.txt
 ## Chạy
 
 ```bash
+# Kịch bản 1: Web-scale 200k (CC3M + CC12M + COCO)
 python main.py --preset standard --stage all
+
+# Kịch bản 2: COCO 10 lớp đối chứng
+python main.py --preset coco10 --stage all
 ```
 
 Có thể chạy riêng từng stage bằng `--stage data|splits|eval_data|train|evaluate|report` và đổi thư mục lưu bằng biến môi trường `CLIP_ROOT`.
@@ -59,5 +64,5 @@ Có thể chạy riêng từng stage bằng `--stage data|splits|eval_data|train
 - [x] Bộ đánh giá, chia tập rộng/hẹp/val/few-shot, bộ prompt 80 mẫu OpenAI & prompt theo miền
 - [x] Mô hình CLIP (Modified ResNet-50, ViT), Bag-of-Words, Transformer LM
 - [x] Kịch bản 1 (Web-scale 200k): huấn luyện có checkpoint, tiền xử lý GPU, đánh giá & báo cáo
-- [ ] Kịch bản 2 (COCO 10 lớp đối chứng)
+- [x] Kịch bản 2 (COCO 10 lớp đối chứng): huấn luyện RN50/ViT/BoW và đánh giá TN1–TN6
 - [ ] Xuất ONNX, Demo HTML và tài liệu hoàn thiện (`demo.html`, `docs/`, `export_onnx.py`)

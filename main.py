@@ -3,6 +3,7 @@ import random
 
 import torch
 
+import coco10_pipeline
 import data_pool
 import eval_data
 import evaluate
@@ -16,6 +17,10 @@ from utils import get_device, mount_drive, seed_everything
 
 
 def stage_data(cfg, state):
+    if cfg.track == "coco10":
+        state.update(coco10_pipeline.prepare_coco10_data(cfg))
+        return
+
     shards = data_pool.download_pool(cfg)
     imgs, caps = data_pool.load_pool(cfg, shards, cfg.n_pool)
     n = len(caps)
@@ -33,6 +38,12 @@ def stage_data(cfg, state):
 
 
 def stage_splits(cfg, state):
+    if cfg.track == "coco10":
+        n_tr = len(state.get("train_records", []))
+        n_te = len(state.get("test_records", []))
+        print(f"COCO-10 split cố định theo COCO 2017: train={n_tr:,} | val/test={n_te:,}")
+        return
+
     caps = state.get("caps")
     if not caps:
         print("Chưa có pool dữ liệu trong bộ nhớ; chạy --stage data trước hoặc chạy --stage all.")
@@ -51,40 +62,57 @@ def stage_splits(cfg, state):
 
 def stage_eval_data(cfg, state):
     print(f"Prompt templates: OpenAI 80 mẫu ({len(prompts.OPENAI_80_TEMPLATES)}) + prompt chuyên biệt theo miền")
-    suite = eval_data.load_eval_suite(cfg, include_train=True)
-    state.update(eval_suite=suite)
+    if cfg.track == "coco10":
+        state.update(shift_sets=eval_data.load_coco10_shift_sets(cfg))
+    else:
+        suite = eval_data.load_eval_suite(cfg, include_train=True)
+        state.update(eval_suite=suite)
 
 
 def stage_train(cfg, state):
     device = get_device()
     tokenizer = state["tokenizer"]
-    imgs_t = torch.from_numpy(state["imgs"])
-    tokens = state["ids"]
-    val_idx = state["val_idx"]
-    topic_splits = state["topic_splits"]
-
-    run_specs = [
-        ("clip_rn50_broad", "clip_rn50", topic_splits["broad"]),
-        ("bow_rn50_broad", "bow_rn50", topic_splits["broad"]),
-        ("lm_rn50_broad", "lm_rn50", topic_splits["broad"]),
-        ("clip_vit_broad", "clip_vit", topic_splits["broad"]),
-        ("clip_rn50_narrow", "clip_rn50", topic_splits["narrow"]),
-        ("clip_rn50_broad_small", "clip_rn50", topic_splits["broad_small"]),
-    ]
     trained, histories = {}, {}
-    for run_name, arch, tr_idx in run_specs:
-        if run_name not in cfg.enabled_runs:
-            continue
-        m, h = train.train_web_run(run_name, arch, cfg, imgs_t, tokens, tr_idx, val_idx, tokenizer, device)
-        trained[run_name] = m
-        histories[run_name] = h
+
+    if cfg.track == "coco10":
+        tr_recs, te_recs, cap_ids = state["train_records"], state["test_records"], state["train_cap_ids"]
+        for run_name, arch in [("clip_modified_rn50", "clip_rn50"), ("bow_rn50", "bow_rn50"), ("clip_vit", "clip_vit")]:
+            m, h = coco10_pipeline.train_coco10_run(run_name, arch, cfg, tr_recs, cap_ids, te_recs, tokenizer, device)
+            trained[run_name] = m
+            histories[run_name] = h
+    else:
+        imgs_t = torch.from_numpy(state["imgs"])
+        tokens = state["ids"]
+        val_idx = state["val_idx"]
+        topic_splits = state["topic_splits"]
+
+        run_specs = [
+            ("clip_rn50_broad", "clip_rn50", topic_splits["broad"]),
+            ("bow_rn50_broad", "bow_rn50", topic_splits["broad"]),
+            ("lm_rn50_broad", "lm_rn50", topic_splits["broad"]),
+            ("clip_vit_broad", "clip_vit", topic_splits["broad"]),
+            ("clip_rn50_narrow", "clip_rn50", topic_splits["narrow"]),
+            ("clip_rn50_broad_small", "clip_rn50", topic_splits["broad_small"]),
+        ]
+        for run_name, arch, tr_idx in run_specs:
+            if run_name not in cfg.enabled_runs:
+                continue
+            m, h = train.train_web_run(run_name, arch, cfg, imgs_t, tokens, tr_idx, val_idx, tokenizer, device)
+            trained[run_name] = m
+            histories[run_name] = h
+
     state.update(models=trained, histories=histories)
 
 
 def stage_evaluate(cfg, state):
     device = get_device()
-    tokenizer = state["tokenizer"]
     trained = state.get("models", {})
+
+    if cfg.track == "coco10":
+        state["eval_results"] = coco10_pipeline.eval_coco10_all(cfg, trained, state, device)
+        return
+
+    tokenizer = state["tokenizer"]
     m_clip = trained["clip_rn50_broad"]
     eval_tf = eval_data.build_eval_transform(cfg.train_res, cfg.clip_mean, cfg.clip_std)
 
@@ -153,7 +181,7 @@ STAGES = {
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Tái lập CLIP (arXiv:2103.00020) — Kịch bản Web-scale 200k")
+    parser = argparse.ArgumentParser(description="Tái lập CLIP (arXiv:2103.00020) — 1 source, 2 kịch bản")
     parser.add_argument("--preset", default="standard", choices=list(PRESETS))
     parser.add_argument("--model-scale", default="compact", choices=list(MODEL_SCALES))
     parser.add_argument("--stage", default="all", choices=["all"] + list(STAGES))
