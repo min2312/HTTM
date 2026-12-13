@@ -1,28 +1,21 @@
 import argparse
 import random
 
+import torch
+
 import data_pool
 import eval_data
+import evaluate
 import prompts
+import report
 import splits
 import text_tokenizer
+import train
 from config import MODEL_SCALES, PRESETS, build_config
 from utils import get_device, mount_drive, seed_everything
 
 
 def stage_data(cfg, state):
-    if cfg.track == "coco10":
-        train_recs = eval_data.prepare_coco10_split(cfg, "train2017", cfg.max_train_per_class)
-        test_recs = eval_data.prepare_coco10_split(cfg, "val2017", cfg.max_test_per_class)
-        all_caps = [c for r in train_recs for c in r["captions"]]
-        tokenizer = text_tokenizer.build_tokenizer(cfg, all_caps)
-        print(
-            f"COCO-10: {len(train_recs):,} ảnh train ({len(all_caps):,} cặp) | "
-            f"{len(test_recs):,} ảnh test | vocab={tokenizer.vocab_size}"
-        )
-        state.update(train_records=train_recs, test_records=test_recs, caps=all_caps, tokenizer=tokenizer)
-        return
-
     shards = data_pool.download_pool(cfg)
     imgs, caps = data_pool.load_pool(cfg, shards, cfg.n_pool)
     n = len(caps)
@@ -40,12 +33,6 @@ def stage_data(cfg, state):
 
 
 def stage_splits(cfg, state):
-    if cfg.track == "coco10":
-        n_tr = len(state.get("train_records", []))
-        n_te = len(state.get("test_records", []))
-        print(f"COCO-10 split cố định theo COCO 2017: train={n_tr:,} | val/test={n_te:,}")
-        return
-
     caps = state.get("caps")
     if not caps:
         print("Chưa có pool dữ liệu trong bộ nhớ; chạy --stage data trước hoặc chạy --stage all.")
@@ -64,23 +51,109 @@ def stage_splits(cfg, state):
 
 def stage_eval_data(cfg, state):
     print(f"Prompt templates: OpenAI 80 mẫu ({len(prompts.OPENAI_80_TEMPLATES)}) + prompt chuyên biệt theo miền")
-    if cfg.track == "coco10":
-        shift_sets = eval_data.load_coco10_shift_sets(cfg)
-        state.update(shift_sets=shift_sets)
-    else:
-        suite = eval_data.load_eval_suite(cfg, include_train=False)
-        state.update(eval_suite=suite)
+    suite = eval_data.load_eval_suite(cfg, include_train=True)
+    state.update(eval_suite=suite)
+
+
+def stage_train(cfg, state):
+    device = get_device()
+    tokenizer = state["tokenizer"]
+    imgs_t = torch.from_numpy(state["imgs"])
+    tokens = state["ids"]
+    val_idx = state["val_idx"]
+    topic_splits = state["topic_splits"]
+
+    run_specs = [
+        ("clip_rn50_broad", "clip_rn50", topic_splits["broad"]),
+        ("bow_rn50_broad", "bow_rn50", topic_splits["broad"]),
+        ("lm_rn50_broad", "lm_rn50", topic_splits["broad"]),
+        ("clip_vit_broad", "clip_vit", topic_splits["broad"]),
+        ("clip_rn50_narrow", "clip_rn50", topic_splits["narrow"]),
+        ("clip_rn50_broad_small", "clip_rn50", topic_splits["broad_small"]),
+    ]
+    trained, histories = {}, {}
+    for run_name, arch, tr_idx in run_specs:
+        if run_name not in cfg.enabled_runs:
+            continue
+        m, h = train.train_web_run(run_name, arch, cfg, imgs_t, tokens, tr_idx, val_idx, tokenizer, device)
+        trained[run_name] = m
+        histories[run_name] = h
+    state.update(models=trained, histories=histories)
+
+
+def stage_evaluate(cfg, state):
+    device = get_device()
+    tokenizer = state["tokenizer"]
+    trained = state.get("models", {})
+    m_clip = trained["clip_rn50_broad"]
+    eval_tf = eval_data.build_eval_transform(cfg.train_res, cfg.clip_mean, cfg.clip_std)
+
+    zs_res, lp_res = {}, {}
+    for dname, spec in state.get("eval_suite", {}).items():
+        zs_res[dname] = evaluate.eval_zero_shot_dataset(
+            m_clip, tokenizer, spec["test"], spec["classes"], spec["templates"], cfg.ctx_len, device, name=dname
+        )
+        if spec.get("train") is not None and dname in cfg.probe_names:
+            x_tr, y_tr = evaluate.encode_dataset(m_clip, spec["train"], device, mode="lp_feat")
+            x_te, y_te = evaluate.encode_dataset(m_clip, spec["test"], device, mode="lp_feat")
+            lp_acc, _ = evaluate.eval_linear_probe(x_tr, y_tr, x_te, y_te)
+            lp_res[dname] = lp_acc
+
+    ret_res = {}
+    try:
+        coco5k = eval_data.load_mscoco_5k_val(cfg)
+        ret_res["MSCOCO_5k"] = evaluate.eval_retrieval_benchmark(
+            m_clip, tokenizer, coco5k, eval_tf, cfg.ctx_len, device
+        )
+    except Exception as e:
+        print(f"Bỏ qua MSCOCO 5k Retrieval: {type(e).__name__}: {e}")
+
+    shift = evaluate.eval_distribution_shift_cifar_to_stl(m_clip, tokenizer, cfg, device)
+
+    imgnette = None
+    try:
+        imgnette = evaluate.eval_imagenette_dedup(m_clip, tokenizer, cfg, state.get("imgs"), device)
+    except Exception as e:
+        print(f"Bỏ qua Imagenette: {type(e).__name__}: {e}")
+
+    bow_c10 = None
+    if "bow_rn50_broad" in trained and "cifar10" in state.get("eval_suite", {}):
+        c10 = state["eval_suite"]["cifar10"]
+        bow_c10 = evaluate.eval_bow_zero_shot(trained["bow_rn50_broad"], tokenizer, c10["test"], c10["classes"], device)
+
+    state["eval_results"] = {
+        "preset": cfg.preset,
+        "track": cfg.track,
+        "histories": state.get("histories", {}),
+        "zero_shot": zs_res,
+        "linear_probe": lp_res,
+        "retrieval": ret_res,
+        "distribution_shift": shift,
+        "imagenette_dedup": imgnette,
+        "bow_cifar10_zs": bow_c10,
+    }
+
+
+def stage_report(cfg, state):
+    results = state.get("eval_results")
+    if not results:
+        print("Chưa có kết quả đánh giá; chạy --stage evaluate trước.")
+        return
+    report.generate_full_report(cfg, results)
 
 
 STAGES = {
     "data": stage_data,
     "splits": stage_splits,
     "eval_data": stage_eval_data,
+    "train": stage_train,
+    "evaluate": stage_evaluate,
+    "report": stage_report,
 }
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Tái lập CLIP (arXiv:2103.00020) — 1 source, 2 kịch bản")
+    parser = argparse.ArgumentParser(description="Tái lập CLIP (arXiv:2103.00020) — Kịch bản Web-scale 200k")
     parser.add_argument("--preset", default="standard", choices=list(PRESETS))
     parser.add_argument("--model-scale", default="compact", choices=list(MODEL_SCALES))
     parser.add_argument("--stage", default="all", choices=["all"] + list(STAGES))
