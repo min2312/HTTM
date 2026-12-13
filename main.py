@@ -7,6 +7,7 @@ import coco10_pipeline
 import data_pool
 import eval_data
 import evaluate
+import lit_train
 import prompts
 import report
 import splits
@@ -80,6 +81,13 @@ def stage_train(cfg, state):
             m, h = coco10_pipeline.train_coco10_run(run_name, arch, cfg, tr_recs, cap_ids, te_recs, tokenizer, device)
             trained[run_name] = m
             histories[run_name] = h
+    elif cfg.track == "lit_200k":
+        lit_m, lit_bb, lit_h = lit_train.train_lit(
+            cfg, state["imgs"], state["ids"], state["train_idx"], state["val_idx"], tokenizer, device
+        )
+        trained["lit_rn50"] = lit_m
+        state["lit_backbone"] = lit_bb
+        histories["lit_rn50"] = lit_h
     else:
         imgs_t = torch.from_numpy(state["imgs"])
         tokens = state["ids"]
@@ -110,6 +118,13 @@ def stage_evaluate(cfg, state):
 
     if cfg.track == "coco10":
         state["eval_results"] = coco10_pipeline.eval_coco10_all(cfg, trained, state, device)
+        return
+    if cfg.track == "lit_200k":
+        lit_res = lit_train.eval_lit_benchmark(
+            trained["lit_rn50"], state["lit_backbone"], state["tokenizer"], cfg, device
+        )
+        lit_res.update(preset=cfg.preset, track=cfg.track, histories=state.get("histories", {}))
+        state["eval_results"] = lit_res
         return
 
     tokenizer = state["tokenizer"]

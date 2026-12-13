@@ -78,6 +78,31 @@ PRESETS = {
         ckpt_every=1_000,
         seed=42,
     ),
+    # Kịch bản bổ sung LiT (Locked-image Tuning): khóa ResNet-50 ImageNet + train Text Encoder trên cùng 200k
+    "lit": dict(
+        track="lit_200k",
+        n_pool=200_000,
+        n_val=2_000,
+        cc3m_target=80_000,
+        cc12m_target=80_000,
+        coco_target=40_000,
+        store_res=224,
+        train_res=224,
+        batch=512,
+        epochs=15,
+        epochs_bow=0,
+        steps=5_790,
+        ctx_len=48,
+        vocab_target=16_000,
+        lr=5e-4,
+        wd=0.2,
+        warmup_fraction=0.05,
+        eval_cap=5_000,
+        lp_cap=8_000,
+        probe_every=500,
+        ckpt_every=500,
+        seed=42,
+    ),
 }
 
 MODEL_SCALES = {
@@ -148,6 +173,11 @@ def resolve_root(preset="standard"):
 
 def build_config(preset="standard", narrow_topic="people", model_scale="compact"):
     cfg = SimpleNamespace(**PRESETS[preset], **MODEL_SCALES[model_scale])
+    if preset == "lit":
+        cfg.text_width = 512
+        cfg.text_layers = 6
+        cfg.text_heads = 8
+        cfg.embed_dim = 512
     cfg.preset = preset
     cfg.model_scale = model_scale
     cfg.narrow_topic = narrow_topic
